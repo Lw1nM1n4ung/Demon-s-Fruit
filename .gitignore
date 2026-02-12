@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+*.egg
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+
+# Virtualenv
+.venv/
+venv/
+ENV/
+
+# Env/config
+.env
+.env.*
+config.yml
+
+# Local outputs
+report.md
+report.html
+report.json
+reports/
+results.json
+captures/
+
+# Tool caches
+.seclists/
+seclists/
+.cache/api-recon/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
