@@ -135,7 +135,7 @@ larger lists via `-w/--wordlist` for deeper coverage.
   - `api-recon combo https://api.example.com --use-seclists`
   - `api-recon full --base-url https://api.example.com --use-seclists --report report.md`
 - Files are cached under `~/.cache/api-recon/seclists` by default; override with `--seclists-cache` (scan commands) or `--cache-dir` (seclists-sync).
-  - For dir fuzzing, `--use-seclists` combines the common API list + the larger `api-endpoints-res` list.
+  - For dir fuzzing, `--use-seclists` combines the common API list with all lists under `Discovery/Web-Content/api` (endpoints, seen-in-wild, actions/objects, and vendor lists) for deeper coverage.
 
 ## Full Recon + Report
 

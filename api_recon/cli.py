@@ -36,7 +36,7 @@ from .report_json import write_report_json
 from .report_md import write_report
 from .response_diff import DiffConfig
 from .scoring import build_summary
-from .seclists import DEFAULT_CACHE, SECLISTS_MAP, ensure_seclists_file, sync_all
+from .seclists import DEFAULT_CACHE, SECLISTS_API_DIR_KEYS, SECLISTS_MAP, ensure_seclists_file, sync_all
 from .ssti_tester import test_ssti_json, test_ssti_query
 from .utils import load_wordlist, normalize_base, parse_headers, pretty_json
 from .wayback import fetch_wayback_paths
@@ -325,7 +325,7 @@ def dirs(
     """Fuzz directories/paths to find exposed API endpoints."""
     chosen_wordlist = wordlist
     if use_seclists and chosen_wordlist is None:
-        words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+        words = _load_seclists_words(["dirs", *SECLISTS_API_DIR_KEYS], seclists_cache)
     else:
         words = load_wordlist(chosen_wordlist, DIR_WORDS)
     headers = _coerce_headers(header)
@@ -1375,7 +1375,7 @@ def full(
     dir_words = DIR_WORDS
     param_words = PARAM_WORDS
     if use_seclists:
-        dir_words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+        dir_words = _load_seclists_words(["dirs", *SECLISTS_API_DIR_KEYS], seclists_cache)
         param_words = load_wordlist(ensure_seclists_file("params", cache_dir=seclists_cache), PARAM_WORDS)
 
     doc_hits = asyncio.run(
@@ -2333,7 +2333,7 @@ def combo(
     console.print("\n[cyan]Step 2: dir fuzz")
     dir_wordlist = wordlist_dirs
     if use_seclists and dir_wordlist is None:
-        dir_words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+        dir_words = _load_seclists_words(["dirs", *SECLISTS_API_DIR_KEYS], seclists_cache)
     else:
         dir_words = load_wordlist(dir_wordlist, DIR_WORDS)
     dir_hits = asyncio.run(
