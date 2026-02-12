@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import typer
+import yaml
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -79,6 +80,10 @@ def _coerce_params(pairs: Optional[List[str]]) -> dict:
         key, value = item.split("=", 1)
         params[key] = value
     return params
+
+
+def _split_csv(value: str) -> List[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 def _load_json_body(body: Optional[str], body_file: Optional[Path]) -> dict:
@@ -563,6 +568,138 @@ def wordlists(
         for key, rel in SECLISTS_MAP.items():
             table.add_row(key, rel)
         console.print(table)
+
+
+@app.command("config-init")
+def config_init(
+    output: Path = typer.Option(Path("config.yml"), "--output", "-o", help="Write config to this file"),
+    base_url: str | None = typer.Option(None, "--base-url", help="Base URL for the target"),
+    openapi_url: str | None = typer.Option(None, "--openapi-url", help="OpenAPI spec URL"),
+    openapi_file: Path | None = typer.Option(None, "--openapi-file", help="OpenAPI spec file path"),
+    include_optional: Optional[bool] = typer.Option(
+        None, "--include-optional/--no-include-optional", help="Include optional params/bodies"
+    ),
+    chaos_domain: str | None = typer.Option(None, "--chaos-domain", help="Chaos root domain"),
+    telegram: Optional[bool] = typer.Option(
+        None, "--telegram/--no-telegram", help="Include Telegram section"
+    ),
+    js_path: List[Path] = typer.Option([], "--js-path", help="JS file/dir to scan (repeatable)"),
+    js_url: List[str] = typer.Option([], "--js-url", help="JS URL to scan (repeatable)"),
+    include_identities: Optional[bool] = typer.Option(
+        None, "--identities/--no-identities", help="Include identities section"
+    ),
+    include_endpoints: Optional[bool] = typer.Option(
+        None, "--endpoints/--no-endpoints", help="Include endpoints section"
+    ),
+    plugin: List[Path] = typer.Option([], "--plugin", help="Plugin file to include (repeatable)"),
+    interactive: bool = typer.Option(True, "--interactive/--no-interactive", help="Prompt for missing fields"),
+    force: bool = typer.Option(False, "--force", help="Overwrite output if it exists"),
+) -> None:
+    """Interactive config.yml writer."""
+    if output.exists() and not force:
+        raise typer.BadParameter("Output file exists. Use --force to overwrite.")
+
+    if openapi_url and openapi_file:
+        raise typer.BadParameter("Provide --openapi-url or --openapi-file, not both.")
+
+    if interactive:
+        if not base_url:
+            base_url = typer.prompt("Base URL", default="https://api.example.com")
+
+        if not openapi_url and not openapi_file:
+            openapi_url = typer.prompt(
+                "OpenAPI spec URL (blank to skip)", default="", show_default=False
+            ).strip()
+            if not openapi_url:
+                openapi_url = None
+                openapi_file_raw = typer.prompt(
+                    "OpenAPI spec file path (blank to skip)", default="", show_default=False
+                ).strip()
+                if openapi_file_raw:
+                    openapi_file = Path(openapi_file_raw)
+
+        if include_optional is None and (openapi_url or openapi_file):
+            include_optional = typer.confirm("Include optional params/bodies?", default=True)
+
+        if chaos_domain is None:
+            chaos_domain = typer.prompt(
+                "Chaos root domain (blank to skip)", default="", show_default=False
+            ).strip() or None
+
+        if telegram is None:
+            telegram = typer.confirm("Include Telegram section?", default=False)
+
+        if not js_path and not js_url:
+            js_paths_raw = typer.prompt(
+                "JS scan paths (comma-separated, blank to skip)", default="", show_default=False
+            ).strip()
+            js_urls_raw = typer.prompt(
+                "JS scan URLs (comma-separated, blank to skip)", default="", show_default=False
+            ).strip()
+            if js_paths_raw:
+                js_path = [Path(p) for p in _split_csv(js_paths_raw)]
+            if js_urls_raw:
+                js_url = _split_csv(js_urls_raw)
+
+        if include_identities is None:
+            include_identities = typer.confirm("Include identities section?", default=True)
+        if include_endpoints is None:
+            include_endpoints = typer.confirm("Include endpoints section?", default=True)
+    else:
+        if not base_url:
+            raise typer.BadParameter("Provide --base-url or use --interactive.")
+
+    if include_optional is None:
+        include_optional = True
+    if telegram is None:
+        telegram = False
+    if include_identities is None:
+        include_identities = True
+    if include_endpoints is None:
+        include_endpoints = True
+
+    cfg: dict = {"base_url": base_url}
+
+    if openapi_url or openapi_file:
+        openapi_cfg: dict = {"include_optional": bool(include_optional)}
+        if openapi_url:
+            openapi_cfg["url"] = openapi_url
+        if openapi_file:
+            openapi_cfg["file"] = str(openapi_file)
+        cfg["openapi"] = openapi_cfg
+
+    if chaos_domain:
+        cfg["chaos"] = {"domain": chaos_domain, "api_key": "${PDCP_API_KEY}"}
+
+    if telegram:
+        cfg["telegram"] = {"token": "${TELEGRAM_BOT_TOKEN}", "chat_id": "${TELEGRAM_CHAT_ID}"}
+
+    if js_path or js_url:
+        js_cfg: dict = {}
+        if js_path:
+            js_cfg["paths"] = [str(p) for p in js_path]
+        if js_url:
+            js_cfg["urls"] = list(js_url)
+        cfg["js_scan"] = js_cfg
+
+    if include_identities:
+        cfg["identities"] = [
+            {"name": "user", "token": "${USER_TOKEN}", "headers": {"Accept": "application/json"}},
+            {"name": "admin", "token": "${ADMIN_TOKEN}", "headers": {"Accept": "application/json"}},
+        ]
+
+    if include_endpoints:
+        cfg["endpoints"] = [
+            {"path": "/v1/users/{id}", "method": "GET", "ids": [1, 2], "sensitive": True},
+            {"path": "/v1/users/{id}", "method": "PUT", "ids": [1], "sensitive": True},
+            {"path": "/v1/search", "method": "GET", "params": {"q": "test"}},
+        ]
+
+    if plugin:
+        cfg["plugins"] = [str(p) for p in plugin]
+
+    output.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    console.print(f"Wrote config to {output}")
 
 
 @app.command("js-scan")

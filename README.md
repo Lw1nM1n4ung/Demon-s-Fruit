@@ -235,6 +235,21 @@ api-recon matrix --base-url https://api.example.com \
 `full` and `matrix` can load a YAML/JSON config. Environment variables are
 interpolated with `${VAR}` syntax.
 
+### Easy config writer
+
+Generate a starter `config.yml` with an interactive wizard:
+
+```bash
+python api-recon.py config-init
+```
+
+Non-interactive (flags only):
+
+```bash
+python api-recon.py config-init --no-interactive --base-url https://api.example.com \
+  --openapi-file ./openapi.json --chaos-domain example.com --telegram
+```
+
 ### How to write config.yml (detailed)
 
 - Start with `base_url` (required if you use `--config` without `--base-url`).
