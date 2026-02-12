@@ -86,6 +86,14 @@ def _split_csv(value: str) -> List[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _load_seclists_words(keys: List[str], cache_dir: Path) -> List[str]:
+    words: List[str] = []
+    for key in keys:
+        path = ensure_seclists_file(key, cache_dir=cache_dir)
+        words.extend(load_wordlist(path, []))
+    return list(dict.fromkeys(words))
+
+
 def _load_json_body(body: Optional[str], body_file: Optional[Path]) -> dict:
     if body and body_file:
         raise typer.BadParameter("Use either --body or --body-file, not both")
@@ -288,7 +296,7 @@ def dirs(
     use_seclists: bool = typer.Option(
         False,
         "--use-seclists",
-        help="Use SecLists common API endpoint wordlist when no custom list is given",
+        help="Use SecLists API endpoint wordlists (common + api_routes) when no custom list is given",
     ),
     seclists_cache: Path = typer.Option(
         DEFAULT_CACHE, "--seclists-cache", help="Cache directory for downloaded SecLists files"
@@ -317,8 +325,9 @@ def dirs(
     """Fuzz directories/paths to find exposed API endpoints."""
     chosen_wordlist = wordlist
     if use_seclists and chosen_wordlist is None:
-        chosen_wordlist = ensure_seclists_file("dirs", cache_dir=seclists_cache)
-    words = load_wordlist(chosen_wordlist, DIR_WORDS)
+        words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+    else:
+        words = load_wordlist(chosen_wordlist, DIR_WORDS)
     headers = _coerce_headers(header)
     interesting_set = {int(code.strip()) for code in interesting.split(",") if code.strip()}
     request_config = _build_request_config(rate, jitter, retries, backoff, max_backoff, honor_retry_after)
@@ -1265,6 +1274,14 @@ def full(
     include_js_scan: bool = typer.Option(
         False, "--include-js-scan", help="Include JavaScript scan in report"
     ),
+    use_seclists: bool = typer.Option(
+        False,
+        "--use-seclists",
+        help="Use SecLists API wordlists for dir/param fuzzing",
+    ),
+    seclists_cache: Path = typer.Option(
+        DEFAULT_CACHE, "--seclists-cache", help="Cache directory for downloaded SecLists files"
+    ),
     js_path: List[Path] = typer.Option([], "--js-path", help="JS file/dir to scan (repeatable)"),
     js_url: List[str] = typer.Option([], "--js-url", help="JS URL to scan (repeatable)"),
     js_extensions: str = typer.Option("js,mjs,cjs", "--js-ext", help="JS extensions to scan"),
@@ -1355,6 +1372,12 @@ def full(
                 identity_entry["headers"]["Authorization"] = f"Bearer {identity_entry.get('token')}"
             _apply_login(identity_entry, base_url=resolved_base, timeout=timeout, verify=verify)
 
+    dir_words = DIR_WORDS
+    param_words = PARAM_WORDS
+    if use_seclists:
+        dir_words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+        param_words = load_wordlist(ensure_seclists_file("params", cache_dir=seclists_cache), PARAM_WORDS)
+
     doc_hits = asyncio.run(
         discover_docs(
             base_url=resolved_base,
@@ -1386,7 +1409,7 @@ def full(
     dir_hits = asyncio.run(
         fuzz_paths(
             base_url=resolved_base,
-            paths=DIR_WORDS,
+            paths=dir_words,
             method="GET",
             headers=headers,
             verify=verify,
@@ -1511,7 +1534,7 @@ def full(
                 fuzz_params(
                     base_url=resolved_base,
                     endpoint=req.path,
-                    params=PARAM_WORDS,
+                    params=param_words,
                     method=req.method or "GET",
                     headers=headers,
                     verify=verify,
@@ -2240,7 +2263,7 @@ def combo(
     use_seclists: bool = typer.Option(
         False,
         "--use-seclists",
-        help="Use SecLists defaults when custom wordlists are not provided",
+        help="Use SecLists API wordlists when custom wordlists are not provided",
     ),
     seclists_cache: Path = typer.Option(
         DEFAULT_CACHE, "--seclists-cache", help="Cache directory for downloaded SecLists files"
@@ -2267,6 +2290,8 @@ def combo(
             config=config,
             report=report,
             profile=None,
+            use_seclists=use_seclists,
+            seclists_cache=seclists_cache,
             rate=rate,
             jitter=jitter,
             retries=retries,
@@ -2308,11 +2333,13 @@ def combo(
     console.print("\n[cyan]Step 2: dir fuzz")
     dir_wordlist = wordlist_dirs
     if use_seclists and dir_wordlist is None:
-        dir_wordlist = ensure_seclists_file("dirs", cache_dir=seclists_cache)
+        dir_words = _load_seclists_words(["dirs", "api_routes"], seclists_cache)
+    else:
+        dir_words = load_wordlist(dir_wordlist, DIR_WORDS)
     dir_hits = asyncio.run(
         fuzz_paths(
             base_url=base,
-            paths=load_wordlist(dir_wordlist, DIR_WORDS),
+            paths=dir_words,
             method="GET",
             headers=headers,
             verify=verify,

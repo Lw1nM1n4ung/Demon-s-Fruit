@@ -94,6 +94,7 @@ Common options:
 - `--strip-key` and `--strip-key-defaults` to ignore dynamic JSON fields during hash diff.
 - `--capture-dir` to save raw request/response pairs (openapi-run, baseline).
 - `--progress/--no-progress` to toggle progress bar in `full`.
+- `--use-seclists` to use larger SecLists API wordlists for dirs/params (where supported).
 
 ## .env Variables
 
@@ -132,7 +133,9 @@ larger lists via `-w/--wordlist` for deeper coverage.
   - `api-recon dirs https://api.example.com --use-seclists`
   - `api-recon params https://api.example.com /v1/users --use-seclists`
   - `api-recon combo https://api.example.com --use-seclists`
-- Files are cached under `~/.cache/api-recon/seclists` by default; override with `--cache-dir`.
+  - `api-recon full --base-url https://api.example.com --use-seclists --report report.md`
+- Files are cached under `~/.cache/api-recon/seclists` by default; override with `--seclists-cache` (scan commands) or `--cache-dir` (seclists-sync).
+  - For dir fuzzing, `--use-seclists` combines the common API list + the larger `api-endpoints-res` list.
 
 ## Full Recon + Report
 
@@ -156,6 +159,12 @@ Include JavaScript scanning in `full`:
 ```bash
 api-recon full --base-url https://api.example.com --config config.yml \
   --include-js-scan
+```
+
+Use larger SecLists API wordlists in `full`:
+
+```bash
+api-recon full --base-url https://api.example.com --use-seclists --report report.md
 ```
 
 To enable `--full` with `combo`, pass `--full`:
