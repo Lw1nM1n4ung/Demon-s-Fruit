@@ -22,6 +22,7 @@ class RequestConfig:
     max_backoff: float = 8.0
     honor_retry_after: bool = True
     retry_statuses: Set[int] = field(default_factory=lambda: set(RETRY_STATUSES_DEFAULT))
+    verbose: bool = False
 
 
 class Throttler:
@@ -89,8 +90,12 @@ async def request_with_retries(
         if throttler is not None:
             await throttler.wait()
         try:
+            if config.verbose:
+                print(f"{method} {url}")
             resp = await client.request(method, url, **kwargs)
         except httpx.RequestError:
+            if config.verbose:
+                print(f"{method} {url} -> request error (retrying)")
             if attempt >= config.max_retries:
                 raise
             sleep_for = delay + random.uniform(0.0, config.jitter)
@@ -99,7 +104,11 @@ async def request_with_retries(
             attempt += 1
             continue
 
+        if config.verbose:
+            print(f"{method} {url} -> {resp.status_code}")
         if resp.status_code in config.retry_statuses and attempt < config.max_retries:
+            if config.verbose:
+                print(f"{method} {url} -> retrying after {delay:.2f}s")
             retry_delay = delay
             if config.honor_retry_after:
                 header = resp.headers.get("retry-after")

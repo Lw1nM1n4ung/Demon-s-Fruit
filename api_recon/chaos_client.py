@@ -4,7 +4,7 @@ from typing import List
 
 import httpx
 
-from .http_utils import RequestConfig, build_throttler, request_with_retries
+from .core.http_utils import RequestConfig, build_throttler, request_with_retries
 
 
 CHAOS_BASE = "https://dns.projectdiscovery.io/dns"

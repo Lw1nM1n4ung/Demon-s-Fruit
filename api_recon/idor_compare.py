@@ -6,8 +6,8 @@ from typing import Dict, Iterable, List, Mapping, Optional
 
 import httpx
 
-from .http_utils import RequestConfig, build_throttler, request_with_retries
-from .utils import join_url, normalize_base
+from .core.http_utils import RequestConfig, build_throttler, request_with_retries
+from .core.utils import join_url, normalize_base
 
 
 @dataclass

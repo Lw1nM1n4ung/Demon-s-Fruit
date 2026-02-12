@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .http_utils import RequestConfig, build_throttler, request_with_retries
+from .core.http_utils import RequestConfig, build_throttler, request_with_retries
 
 async def fetch_wayback_paths(
     target: str, limit: int, timeout: float, request_config: RequestConfig | None = None

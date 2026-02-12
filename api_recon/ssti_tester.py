@@ -6,9 +6,9 @@ from typing import Dict, Iterable, List, Mapping
 
 import httpx
 
-from .http_utils import RequestConfig, build_throttler, request_with_retries
-from .response_diff import DiffConfig, hash_body
-from .utils import join_url, normalize_base
+from .core.http_utils import RequestConfig, build_throttler, request_with_retries
+from .core.response_diff import DiffConfig, hash_body
+from .core.utils import join_url, normalize_base
 
 
 SSTI_ERROR_KEYWORDS = [

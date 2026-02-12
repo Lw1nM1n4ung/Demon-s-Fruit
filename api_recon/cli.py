@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -13,13 +14,14 @@ from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from .auth_flow import perform_login
+from .ai_assist import ai_review_report
 from .baseline import baseline_to_requests, diff_baseline, load_baseline, make_baseline_entries, save_baseline
 from .chaos_client import fetch_chaos_subdomains
-from .config import load_config
+from .core.config import load_config
 from .coverage import coverage_from_spec
 from .docs_discovery import discover_docs
 from .dir_fuzzer import fuzz_paths
-from .http_utils import RequestConfig
+from .core.http_utils import RequestConfig
 from .idor_compare import compare_idor
 from .js_scan import scan_paths, scan_text
 from .json_fuzzer import fuzz_json_fields
@@ -31,19 +33,20 @@ from .openapi import ApiEndpoint, GeneratedRequest, generate_requests, load_open
 from .openapi_runner import RunResult, run_openapi_requests
 from .plugins import run_plugins
 from .param_fuzzer import fuzz_params
-from .report_html import write_report_html
-from .report_json import write_report_json
-from .report_md import write_report
-from .response_diff import DiffConfig
-from .scoring import build_summary
-from .seclists import DEFAULT_CACHE, SECLISTS_API_DIR_KEYS, SECLISTS_MAP, ensure_seclists_file, sync_all
+from .reporting.report_html import write_report_html
+from .reporting.report_json import write_report_json
+from .reporting.report_md import write_report
+from .core.response_diff import DiffConfig
+from .core.scoring import build_summary
+from .core.seclists import DEFAULT_CACHE, SECLISTS_API_DIR_KEYS, SECLISTS_MAP, ensure_seclists_file, sync_all
 from .ssti_tester import test_ssti_json, test_ssti_query
-from .utils import load_wordlist, normalize_base, parse_headers, pretty_json
+from .core.utils import load_wordlist, normalize_base, parse_headers, pretty_json
 from .wayback import fetch_wayback_paths
-from .wordlists import ASSIGN_FIELDS, DEFAULT_STRIP_KEYS, DIR_WORDS, DOC_ENDPOINTS, PARAM_WORDS
+from .core.wordlists import ASSIGN_FIELDS, DEFAULT_STRIP_KEYS, DIR_WORDS, DOC_ENDPOINTS, PARAM_WORDS
 
 app = typer.Typer(add_completion=False, help="Demon's Fruit - API reconnaissance and testing helper")
 console = Console()
+VERBOSE = False
 
 RATE_PROFILES = {
     "polite": {"rate": 1.0, "retries": 2, "backoff": 1.5, "max_backoff": 8.0, "jitter": 0.2},
@@ -66,6 +69,14 @@ DIFF_PROFILES = {
     "api": {"mode": "both", "strip_defaults": True},
     "strict": {"mode": "hash", "strip_defaults": True},
 }
+
+
+@app.callback()
+def _global_options(
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+) -> None:
+    global VERBOSE
+    VERBOSE = verbose
 
 
 def _coerce_headers(header: Optional[List[str]]) -> dict:
@@ -200,7 +211,10 @@ def _build_request_config(
     backoff: float,
     max_backoff: float,
     honor_retry_after: bool,
+    verbose: Optional[bool] = None,
 ) -> RequestConfig:
+    if verbose is None:
+        verbose = VERBOSE
     return RequestConfig(
         rate=rate,
         jitter=jitter,
@@ -208,6 +222,7 @@ def _build_request_config(
         backoff=backoff,
         max_backoff=max_backoff,
         honor_retry_after=honor_retry_after,
+        verbose=bool(verbose),
     )
 
 
@@ -219,6 +234,7 @@ def _profile_to_request_config(
     backoff: float,
     max_backoff: float,
     honor_retry_after: bool,
+    verbose: Optional[bool] = None,
 ) -> RequestConfig:
     if profile and profile in RATE_PROFILES:
         settings = RATE_PROFILES[profile]
@@ -227,7 +243,7 @@ def _profile_to_request_config(
         retries = settings["retries"]
         backoff = settings["backoff"]
         max_backoff = settings["max_backoff"]
-    return _build_request_config(rate, jitter, retries, backoff, max_backoff, honor_retry_after)
+    return _build_request_config(rate, jitter, retries, backoff, max_backoff, honor_retry_after, verbose)
 
 
 def _identity_rank(identity: dict) -> int:
@@ -594,6 +610,7 @@ def config_init(
     ),
     js_path: List[Path] = typer.Option([], "--js-path", help="JS file/dir to scan (repeatable)"),
     js_url: List[str] = typer.Option([], "--js-url", help="JS URL to scan (repeatable)"),
+    js_urls_file: Path = typer.Option(Path("js_urls.txt"), "--js-urls-file", help="File with JS URLs"),
     include_identities: Optional[bool] = typer.Option(
         None, "--identities/--no-identities", help="Include identities section"
     ),
@@ -612,15 +629,22 @@ def config_init(
         raise typer.BadParameter("Provide --openapi-url or --openapi-file, not both.")
 
     if interactive:
+        typer.echo("This wizard builds a config.yml for full recon and auth testing.")
+        typer.echo("Each prompt explains why it matters; you can skip anything optional.")
+        typer.echo("")
+
         if not base_url:
+            typer.echo("Base URL is required so every request has a target.")
             base_url = typer.prompt("Base URL", default="https://api.example.com")
 
         if not openapi_url and not openapi_file:
+            typer.echo("OpenAPI spec unlocks method/param/body fuzz and coverage checks.")
             openapi_url = typer.prompt(
                 "OpenAPI spec URL (blank to skip)", default="", show_default=False
             ).strip()
             if not openapi_url:
                 openapi_url = None
+                typer.echo("If you have a local spec file, provide the path now (optional).")
                 openapi_file_raw = typer.prompt(
                     "OpenAPI spec file path (blank to skip)", default="", show_default=False
                 ).strip()
@@ -628,17 +652,41 @@ def config_init(
                     openapi_file = Path(openapi_file_raw)
 
         if include_optional is None and (openapi_url or openapi_file):
+            typer.echo("Include optional params/bodies for deeper coverage (more traffic).")
             include_optional = typer.confirm("Include optional params/bodies?", default=True)
 
+        if openapi_file:
+            typer.echo("For portability across systems, store the spec in the project root.")
+            copy_spec = typer.confirm("Copy spec to ./openapi.json?", default=True)
+            if copy_spec:
+                dest = Path("openapi.json")
+                if openapi_file.resolve() != dest.resolve():
+                    shutil.copyfile(openapi_file, dest)
+                openapi_file = dest
+
         if chaos_domain is None:
+            typer.echo("Chaos is optional and finds subdomains (needs PDCP_API_KEY).")
             chaos_domain = typer.prompt(
                 "Chaos root domain (blank to skip)", default="", show_default=False
             ).strip() or None
 
         if telegram is None:
+            typer.echo("Telegram alerts send a summary to your channel after the run.")
             telegram = typer.confirm("Include Telegram section?", default=False)
 
         if not js_path and not js_url:
+            typer.echo("JS scan can discover hidden endpoints/secrets in frontend bundles.")
+            if js_urls_file.exists():
+                js_urls_from_file = [
+                    line.strip()
+                    for line in js_urls_file.read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                ]
+                if js_urls_from_file:
+                    js_url = js_urls_from_file
+                    typer.echo(f"Loaded {len(js_url)} JS URL(s) from {js_urls_file}.")
+            if not js_url:
+                typer.echo("Tip: you can also store URLs one-per-line in js_urls.txt.")
             js_paths_raw = typer.prompt(
                 "JS scan paths (comma-separated, blank to skip)", default="", show_default=False
             ).strip()
@@ -649,10 +697,15 @@ def config_init(
                 js_path = [Path(p) for p in _split_csv(js_paths_raw)]
             if js_urls_raw:
                 js_url = _split_csv(js_urls_raw)
+                if js_url and not js_urls_file.exists():
+                    js_urls_file.write_text("\n".join(js_url) + "\n", encoding="utf-8")
+                    typer.echo(f"Wrote {len(js_url)} JS URL(s) to {js_urls_file}.")
 
         if include_identities is None:
+            typer.echo("Identities are required for auth tests (matrix/idor/body fuzz).")
             include_identities = typer.confirm("Include identities section?", default=True)
         if include_endpoints is None:
+            typer.echo("Endpoints define what the auth matrix should test.")
             include_endpoints = typer.confirm("Include endpoints section?", default=True)
     else:
         if not base_url:
@@ -667,6 +720,13 @@ def config_init(
     if include_endpoints is None:
         include_endpoints = True
 
+    spec = None
+    if openapi_url or openapi_file:
+        try:
+            spec = load_openapi_spec(spec_file=openapi_file, spec_url=openapi_url, timeout=10.0, verify=True)
+        except Exception as exc:  # noqa: BLE001
+            typer.echo(f"Warning: could not parse OpenAPI spec: {exc}")
+
     cfg: dict = {"base_url": base_url}
 
     if openapi_url or openapi_file:
@@ -674,7 +734,10 @@ def config_init(
         if openapi_url:
             openapi_cfg["url"] = openapi_url
         if openapi_file:
-            openapi_cfg["file"] = str(openapi_file)
+            try:
+                openapi_cfg["file"] = str(openapi_file.relative_to(Path.cwd()))
+            except ValueError:
+                openapi_cfg["file"] = str(openapi_file)
         cfg["openapi"] = openapi_cfg
 
     if chaos_domain:
@@ -698,11 +761,20 @@ def config_init(
         ]
 
     if include_endpoints:
-        cfg["endpoints"] = [
-            {"path": "/v1/users/{id}", "method": "GET", "ids": [1, 2], "sensitive": True},
-            {"path": "/v1/users/{id}", "method": "PUT", "ids": [1], "sensitive": True},
-            {"path": "/v1/search", "method": "GET", "params": {"q": "test"}},
-        ]
+        endpoints = []
+        if spec is not None:
+            _, openapi_endpoints = parse_openapi(spec, server_override=None)
+            for ep in openapi_endpoints:
+                for method in ep.methods:
+                    endpoints.append({"path": ep.path, "method": method})
+        if endpoints:
+            cfg["endpoints"] = endpoints
+        else:
+            cfg["endpoints"] = [
+                {"path": "/v1/users/{id}", "method": "GET", "ids": [1, 2], "sensitive": True},
+                {"path": "/v1/users/{id}", "method": "PUT", "ids": [1], "sensitive": True},
+                {"path": "/v1/search", "method": "GET", "params": {"q": "test"}},
+            ]
 
     if plugin:
         cfg["plugins"] = [str(p) for p in plugin]
@@ -1259,6 +1331,9 @@ def matrix(
 def full(
     base_url: str | None = typer.Option(None, "--base-url", help="Base URL, e.g. https://api.example.com"),
     config: Path | None = typer.Option(None, "--config", help="Config file (YAML/JSON)"),
+    use_identities: bool = typer.Option(
+        True, "--use-identities/--no-identities", help="Use identities from config (auth features)"
+    ),
     openapi_url: str | None = typer.Option(None, "--openapi-url", help="OpenAPI/Swagger spec URL"),
     openapi_file: Path | None = typer.Option(None, "--openapi-file", help="OpenAPI/Swagger spec file"),
     chaos_domain: str | None = typer.Option(None, "--chaos-domain", help="Root domain for Chaos"),
@@ -1364,6 +1439,8 @@ def full(
             progress_bar.advance(task_id, 1)
 
     identities_cfg = cfg.get("identities") or []
+    if not use_identities:
+        identities_cfg = []
     if identities_cfg:
         for identity_entry in identities_cfg:
             identity_headers = identity_entry.get("headers") or {}
@@ -1794,6 +1871,154 @@ def full(
         )
         summary_msg += f"\n\nReport: `{report}`"
         send_telegram(token=token, chat_id=chat_id, message=summary_msg)
+
+
+@app.command()
+def dual(
+    base_url: str = typer.Option(..., "--base-url", help="Base URL, e.g. https://api.example.com"),
+    config: Path | None = typer.Option(None, "--config", help="Config file (YAML/JSON)"),
+    openapi_url: str | None = typer.Option(None, "--openapi-url", help="OpenAPI/Swagger spec URL"),
+    openapi_file: Path | None = typer.Option(None, "--openapi-file", help="OpenAPI/Swagger spec file"),
+    report_public: Path = typer.Option(Path("report-public.md"), "--report-public", help="Public report"),
+    report_auth: Path = typer.Option(Path("report-auth.md"), "--report-auth", help="Auth report"),
+    include_matrix: bool = typer.Option(True, "--include-matrix/--no-include-matrix", help="Auth matrix"),
+    include_body_fuzz: bool = typer.Option(
+        True, "--include-body-fuzz/--no-include-body-fuzz", help="OpenAPI body fuzzing"
+    ),
+    include_js_scan: bool = typer.Option(
+        False, "--include-js-scan/--no-include-js-scan", help="Include JavaScript scan"
+    ),
+    use_seclists: bool = typer.Option(
+        False, "--use-seclists", help="Use SecLists API wordlists for dir/param fuzzing"
+    ),
+    seclists_cache: Path = typer.Option(
+        DEFAULT_CACHE, "--seclists-cache", help="Cache directory for downloaded SecLists files"
+    ),
+    i_am_authorized: bool = typer.Option(
+        False, "--i-am-authorized", help="Confirm you are authorized to test the target"
+    ),
+    telegram: bool = typer.Option(False, "--telegram", help="Send auth report summary to Telegram"),
+    profile: str | None = typer.Option(None, "--profile", help="Rate profile: polite|normal|aggressive"),
+    rate: float | None = typer.Option(None, "--rate", help="Max requests per second"),
+    jitter: float = typer.Option(0.0, "--jitter", help="Random jitter seconds added to delays"),
+    retries: int = typer.Option(2, "--retries", help="Retries for 429/5xx/timeouts"),
+    backoff: float = typer.Option(1.0, "--backoff", help="Initial backoff seconds"),
+    max_backoff: float = typer.Option(8.0, "--max-backoff", help="Max backoff seconds"),
+    honor_retry_after: bool = typer.Option(
+        True, "--honor-retry-after/--no-honor-retry-after", help="Respect Retry-After header"
+    ),
+    concurrency: int = typer.Option(15, "--concurrency", "-c", help="Concurrent requests"),
+    timeout: float = typer.Option(10.0, "--timeout", help="HTTP timeout seconds"),
+    verify: bool = typer.Option(True, "--verify/--no-verify", help="Verify TLS certs"),
+    header: List[str] = typer.Option([], "--header", "-H", help="Extra header key:value", metavar="K:V"),
+) -> None:
+    """Run public (unauth) then authenticated full scans and write two reports."""
+    if not i_am_authorized:
+        raise typer.BadParameter("dual requires --i-am-authorized for the authenticated run")
+
+    console.rule("[bold]Public (unauthenticated)")
+    full(
+        base_url=base_url,
+        config=config,
+        use_identities=False,
+        openapi_url=openapi_url,
+        openapi_file=openapi_file,
+        chaos_domain=None,
+        chaos_key=None,
+        chaos_key_env="PDCP_API_KEY",
+        report=report_public,
+        report_format="md",
+        include_matrix=False,
+        include_body_fuzz=False,
+        progress=True,
+        include_js_scan=include_js_scan,
+        use_seclists=use_seclists,
+        seclists_cache=seclists_cache,
+        i_am_authorized=False,
+        telegram=False,
+        profile=profile,
+        rate=rate,
+        jitter=jitter,
+        retries=retries,
+        backoff=backoff,
+        max_backoff=max_backoff,
+        honor_retry_after=honor_retry_after,
+        concurrency=concurrency,
+        timeout=timeout,
+        verify=verify,
+        header=header,
+        json_out=False,
+    )
+
+    console.rule("[bold]Authenticated")
+    full(
+        base_url=base_url,
+        config=config,
+        use_identities=True,
+        openapi_url=openapi_url,
+        openapi_file=openapi_file,
+        chaos_domain=None,
+        chaos_key=None,
+        chaos_key_env="PDCP_API_KEY",
+        report=report_auth,
+        report_format="md",
+        include_matrix=include_matrix,
+        include_body_fuzz=include_body_fuzz,
+        progress=True,
+        include_js_scan=include_js_scan,
+        use_seclists=use_seclists,
+        seclists_cache=seclists_cache,
+        i_am_authorized=True,
+        telegram=telegram,
+        profile=profile,
+        rate=rate,
+        jitter=jitter,
+        retries=retries,
+        backoff=backoff,
+        max_backoff=max_backoff,
+        honor_retry_after=honor_retry_after,
+        concurrency=concurrency,
+        timeout=timeout,
+        verify=verify,
+        header=header,
+        json_out=False,
+    )
+
+
+@app.command("ai-review")
+def ai_review(
+    report: Path = typer.Option(Path("report.md"), "--report", help="Report file to analyze"),
+    base_url: str | None = typer.Option(None, "--base-url", help="Base URL for context (optional)"),
+    model: str | None = typer.Option(None, "--model", help="OpenAI model (defaults to OPENAI_MODEL)"),
+    api_key: str | None = typer.Option(None, "--api-key", help="OpenAI API key (defaults to OPENAI_API_KEY)"),
+    max_chars: int = typer.Option(20000, "--max-chars", help="Max report chars to send"),
+    max_output_tokens: int = typer.Option(800, "--max-output-tokens", help="Max tokens in AI response"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Write AI summary to file"),
+) -> None:
+    """Use OpenAI to summarize a report with safe, authorized-only guidance."""
+    if not report.exists():
+        raise typer.BadParameter(f"Report not found: {report}")
+    api_key = api_key or os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise typer.BadParameter("Missing OpenAI API key (set OPENAI_API_KEY or --api-key)")
+    model = model or os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
+
+    text = report.read_text(encoding="utf-8", errors="ignore")
+    if len(text) > max_chars:
+        text = text[:max_chars]
+
+    result = ai_review_report(
+        report_text=text,
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        max_output_tokens=max_output_tokens,
+    )
+    if output:
+        output.write_text(result.text, encoding="utf-8")
+        console.print(f"Wrote AI review to {output}")
+    else:
+        console.print(result.text)
 
 @app.command("seclists-sync")
 def seclists_sync(
