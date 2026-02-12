@@ -1,0 +1,74 @@
+# Example config for Demon's Fruit
+# Copy to config.yml and fill in your real values.
+
+base_url: https://api.example.com
+
+openapi:
+  # Use either url or file
+  url: https://api.example.com/openapi.json
+  # file: ./openapi.json
+  include_optional: true
+  # server: https://api.example.com
+
+chaos:
+  domain: example.com
+  api_key: ${PDCP_API_KEY}
+
+telegram:
+  token: ${TELEGRAM_BOT_TOKEN}
+  chat_id: ${TELEGRAM_CHAT_ID}
+
+js_scan:
+  paths:
+    - ./static
+    - ./dist
+  urls:
+    - https://example.com/app.js
+    - https://example.com/vendor.js
+
+identities:
+  - name: user
+    token: ${USER_TOKEN}
+    headers:
+      Accept: application/json
+    # Optional login automation:
+    # login:
+    #   url: /auth/login
+    #   method: POST
+    #   headers:
+    #     Content-Type: application/json
+    #   body:
+    #     username: ${USER_NAME}
+    #     password: ${USER_PASS}
+    #   token_field: access_token
+    #   cookie_names: [sessionid]
+    #   cookie_all: true
+
+  - name: admin
+    token: ${ADMIN_TOKEN}
+    headers:
+      Accept: application/json
+
+endpoints:
+  - path: /v1/users/{id}
+    method: GET
+    ids: [1, 2, 3]
+    sensitive: true
+
+  - path: /v1/users/{id}
+    method: PUT
+    ids: [1]
+    sensitive: true
+
+  - path: /v1/orders/{id}
+    method: GET
+    ids: [1001, 1002]
+    sensitive: true
+
+  - path: /v1/search
+    method: GET
+    params:
+      q: test
+
+plugins:
+  # - plugins/my_plugin.py
